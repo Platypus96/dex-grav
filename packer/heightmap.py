@@ -92,8 +92,8 @@ class HeightmapPacker:
         if total_cells == 0:
             return 0.0
 
-        # Count cells where the height matches the support level (within tolerance)
-        supported_cells = np.sum(np.abs(region - support_z) < self.resolution)
+        # Increased tolerance to 3cm to allow stacking on gravity-settled boxes
+        supported_cells = np.sum(np.abs(region - support_z) < 0.03)
         return float(supported_cells) / float(total_cells)
 
     def _update_heightmap(self, gx: int, gy: int, gcx: int, gcy: int, z_top: float):
@@ -123,12 +123,32 @@ class HeightmapPacker:
             center = box['position']
             dims = box['dimensions']
 
-            x1 = center[0] - dims[0] / 2.0
-            y1 = center[1] - dims[1] / 2.0
-            z1 = center[2] - dims[2] / 2.0
-            x2 = center[0] + dims[0] / 2.0
-            y2 = center[1] + dims[1] / 2.0
-            z2 = center[2] + dims[2] / 2.0
+            hx, hy, hz = dims[0] / 2.0, dims[1] / 2.0, dims[2] / 2.0
+
+            # Reconstruct rotated dims using quaternion orientation
+            if 'orientation_wxyz' in box:
+                qw, qx, qy, qz = box['orientation_wxyz']
+                rm00 = 1.0 - 2.0*qy*qy - 2.0*qz*qz
+                rm01 = 2.0*qx*qy - 2.0*qz*qw
+                rm02 = 2.0*qx*qz + 2.0*qy*qw
+                rm10 = 2.0*qx*qy + 2.0*qz*qw
+                rm11 = 1.0 - 2.0*qx*qx - 2.0*qz*qz
+                rm12 = 2.0*qy*qz - 2.0*qx*qw
+                rm20 = 2.0*qx*qz - 2.0*qy*qw
+                rm21 = 2.0*qy*qz + 2.0*qx*qw
+                rm22 = 1.0 - 2.0*qx*qx - 2.0*qy*qy
+                
+                rhx = abs(rm00*hx) + abs(rm01*hy) + abs(rm02*hz)
+                rhy = abs(rm10*hx) + abs(rm11*hy) + abs(rm12*hz)
+                rhz = abs(rm20*hx) + abs(rm21*hy) + abs(rm22*hz)
+                hx, hy, hz = rhx, rhy, rhz
+
+            x1 = center[0] - hx
+            y1 = center[1] - hy
+            z1 = center[2] - hz
+            x2 = center[0] + hx
+            y2 = center[1] + hy
+            z2 = center[2] + hz
 
             self.placed_boxes.append((x1, y1, z1, x2, y2, z2))
             self.total_volume += dims[0] * dims[1] * dims[2]
@@ -144,6 +164,12 @@ class HeightmapPacker:
                 self.heightmap[gy1:gy2, gx1:gx2] = np.maximum(
                     self.heightmap[gy1:gy2, gx1:gx2], z2
                 )
+        
+        # After rebuilding fully, check density
+        current_density = self.get_density()
+        if current_density > self.peak_density:
+            self.peak_density = current_density
+            self.boxes_at_peak = len(self.placed_boxes)
 
     def find_placement(self, dims: List[float],
                        check_stability: bool = True) -> Optional[Dict]:
@@ -151,7 +177,7 @@ class HeightmapPacker:
         Find the best placement for a box with given dimensions.
 
         Tries all 6 orientations at every valid grid position and picks
-        the one that minimizes max_x (keeps the pack front tight).
+        the one that minimizes px+lx (keeps the pack front tight).
 
         Args:
             dims: [length, width, height] from the API
@@ -167,19 +193,16 @@ class HeightmapPacker:
         if not orientations:
             return None
 
-        best_score = (float('inf'), 0.0, float('inf'))  # (max_x, -yz_area, z)
+        best_score = (float('inf'), 0.0, float('inf'))  # (px+lx, -yz_area, z)
         best_result = None
 
         # Step size for scanning — use larger steps for speed, smaller for accuracy
-        # We use 2cm steps for scanning, which is 2× the heightmap resolution
         step = max(1, int(0.02 / self.resolution))
 
         for (lx, ly, lz), quat in orientations:
-            # Grid dimensions of this orientation
             gcx = max(1, int(lx / self.resolution))
             gcy = max(1, int(ly / self.resolution))
 
-            # Maximum grid positions
             max_gx = self.nx - gcx
             max_gy = self.ny - gcy
 
@@ -191,16 +214,19 @@ class HeightmapPacker:
 
                 for gy in range(0, max_gy + 1, step):
                     py = self._grid_to_pos(gy)
+                    
+                    # Strict boundary checks to avoid 400 errors
+                    if px + lx > self.truck_depth + 1e-5:
+                        continue
+                    if py + ly > self.truck_width + 1e-5:
+                        continue
 
-                    # Get the Z level where this box would rest
                     support_z = self._get_support_z(gx, gy, gcx, gcy)
                     pz = support_z
 
-                    # Check if box fits vertically
-                    if pz + lz > self.truck_height:
+                    if pz + lz > self.truck_height + 0.001:
                         continue
 
-                    # Check support quality
                     if check_stability:
                         support_frac = self._check_support_quality(
                             gx, gy, gcx, gcy, support_z
@@ -208,31 +234,34 @@ class HeightmapPacker:
                         if support_frac < SUPPORT_MIN_FRACTION:
                             continue
 
-                    # Score: minimize max_x, maximize YZ area, minimize Z
-                    new_max_x = max(self.max_x, px + lx)
+                    # Score: pack as deep (small X) as possible
+                    local_x_reach = px + lx
                     yz_area = ly * lz
-                    score = (new_max_x, -yz_area, pz)
+                    score = (local_x_reach, -yz_area, pz)
 
                     if score < best_score:
                         best_score = score
+                        new_global_max_x = max(self.max_x, local_x_reach)
                         best_result = {
                             'corner': (px, py, pz),
                             'dims': (lx, ly, lz),
                             'quat': quat,
-                            'new_max_x': new_max_x,
+                            'new_max_x': new_global_max_x,
                             'score': score,
                         }
 
         if best_result is None:
             return None
 
-        # Calculate density if we place this box
         px, py, pz = best_result['corner']
         lx, ly, lz = best_result['dims']
         box_vol = lx * ly * lz
         new_volume = self.total_volume + box_vol
         new_max_x = best_result['new_max_x']
-        new_density = new_volume / (new_max_x * self.truck_width * self.truck_height)
+        
+        # Guard against zero max_x edge case
+        actual_max_x = max(new_max_x, 1e-6)
+        new_density = new_volume / (actual_max_x * self.truck_width * self.truck_height)
 
         best_result['new_density'] = new_density
         best_result['center'] = corner_to_center(px, py, pz, lx, ly, lz)

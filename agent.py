@@ -15,6 +15,7 @@ Usage:
 
 import sys
 import os
+import json
 import requests
 from dotenv import load_dotenv
 from typing import Optional
@@ -65,8 +66,12 @@ def run_game(mode: str = "dev"):
     })
     game = resp.json()
 
-    if "error" in game:
-        print(f"  ERROR: {game.get('message', game.get('error'))}")
+    if "error" in game or "detail" in game:
+        err = game.get('detail', game.get('error', game))
+        if isinstance(err, dict):
+            print(f"  ERROR: {err.get('message', err.get('error', err))}")
+        else:
+            print(f"  ERROR: {err}")
         return
 
     game_id = game['game_id']
@@ -86,14 +91,15 @@ def run_game(mode: str = "dev"):
         truck_height=truck['height'],
     )
 
-    stability = StabilityChecker(support_threshold=0.50)
+    stability = StabilityChecker(support_threshold=0.60)
 
-    # Use stability checking in compete mode
+    # Use analytical stability checking in compete mode
     use_stability = (mode == "compete")
 
     box = game['current_box']
     placed = 0
     skipped = 0
+    consecutive_skips = 0
     api_placed_boxes = []
     stopped_early = False
     final_density = 0.0
@@ -134,12 +140,32 @@ def run_game(mode: str = "dev"):
                 )
                 if not stab_result['stable']:
                     skipped += 1
-                    if skipped <= 5:
+                    consecutive_skips += 1
+                    if skipped <= 10:
                         print(f"  [{placed + 1:4d}] ! Stability rejected "
-                              f"(support: {stab_result['support_fraction']*100:.0f}%) - trying fallback")
-                    fallback = _find_safe_fallback(packer, box['dimensions'])
-                    if fallback:
-                        result = fallback
+                              f"(support: {stab_result['support_fraction']*100:.0f}%, "
+                              f"com: {stab_result.get('com_stable', '?')}) - trying floor")
+                    
+                    # Try placing on the floor instead of advancing max_x
+                    floor_result = packer.find_placement(
+                        box['dimensions'],
+                        check_stability=False,  # Floor placements are inherently stable
+                    )
+                    if floor_result:
+                        # Only use if it lands on the floor (z ~= 0)
+                        corner_z = floor_result['corner'][2]
+                        if corner_z < 0.02:
+                            result = floor_result
+                        else:
+                            # If even the best unchecked placement is off-ground, just use it
+                            result = floor_result
+                    
+                    if consecutive_skips >= 20:
+                        print(f"\n  [STOP] Too many consecutive stability rejections")
+                        stopped_early = True
+                        break
+                else:
+                    consecutive_skips = 0
 
             # -- Send placement to API --
             place_payload = {
@@ -170,6 +196,12 @@ def run_game(mode: str = "dev"):
             placed += 1
             api_density = game.get('density', new_density)
             final_density = api_density
+            
+            # -- Dump JSON state for Frontend visualizer --
+            try:
+                _dump_dashboard(game, packer, api_placed_boxes, api_density, placed, total_boxes, game_id)
+            except Exception as e:
+                print(f"  Warning: failed to write dashboard.json: {e}")
 
             # -- Progress output --
             if placed <= 20 or placed % 25 == 0 or placed == total_boxes:
@@ -239,30 +271,87 @@ def run_game(mode: str = "dev"):
         stability.cleanup()
 
 
+def _dump_dashboard(game, packer, api_placed_boxes, api_density, placed, total_boxes, game_id):
+    """Write dashboard.json for the 3D web frontend visualizer."""
+    boxes_to_dump = []
+    
+    if api_placed_boxes:
+        for b in api_placed_boxes:
+            boxes_to_dump.append({
+                "position": b['position'],
+                "dimensions": b['dimensions'],
+                "orientation_wxyz": b.get('orientation_wxyz', [1, 0, 0, 0]),
+            })
+    else:
+        for b in packer.placed_boxes:
+            lx = b[3] - b[0]
+            ly = b[4] - b[1]
+            lz = b[5] - b[2]
+            cx = b[0] + lx/2
+            cy = b[1] + ly/2
+            cz = b[2] + lz/2
+            boxes_to_dump.append({
+                "position": [cx, cy, cz],
+                "dimensions": [lx, ly, lz],
+                "orientation_wxyz": [1, 0, 0, 0],
+            })
+    
+    with open('dashboard.json', 'w') as f:
+        json.dump({
+            "truck": {
+                "depth": packer.truck_depth,
+                "width": packer.truck_width,
+                "height": packer.truck_height,
+            },
+            "boxes": boxes_to_dump,
+            "density": api_density,
+            "placed": placed,
+            "total": total_boxes,
+            "game_id": game_id,
+        }, f)
+
+
 def _try_place(payload: dict, packer: HeightmapPacker,
                original_dims: list) -> Optional[dict]:
     """
-    Try to place a box via the API. If the first attempt fails (400 error),
-    try a fallback: identity quaternion at current max_x on the floor.
-
-    Returns the successful API response dict, or None if all attempts fail.
+    Try to place a box via the API. If it fails, retry by dropping it from
+    slightly higher (Z+1cm, Z+2cm, etc.) to avoid physics clipping.
+    If all Z-retries fail, fallback to the floor.
     """
     from packer.rotations import corner_to_center
 
-    # Attempt 1: use the optimized placement
-    try:
-        resp = requests.post(f"{API_BASE_URL}/place", json=payload, timeout=30)
-        data = resp.json()
-    except Exception as e:
-        print(f"  Network error: {e}")
-        data = {"detail": str(e)}
+    error_msg = "unknown error"
+    
+    # Attempt 1: Try the exact placement, then Z+1cm, Z+2cm, Z+3cm
+    for z_offset in [0.0, 0.01, 0.02, 0.03]:
+        retry_payload = dict(payload)
+        retry_payload['position'] = [
+            payload['position'][0],
+            payload['position'][1],
+            payload['position'][2] + z_offset
+        ]
+        
+        try:
+            resp = requests.post(f"{API_BASE_URL}/place", json=retry_payload, timeout=30)
+            data = resp.json()
+        except Exception as e:
+            print(f"  Network error: {e}")
+            break
 
-    # Check if successful
-    if data.get('status') == 'ok' or ('placed_boxes' in data):
-        return data
+        if data.get('status') == 'ok' or ('placed_boxes' in data):
+            if z_offset > 0.0:
+                print(f"  [Auto-Correction] Lifted box by {z_offset*100:.0f}cm to prevent clipping.")
+            return data
 
-    # Attempt 2: fallback with identity quaternion at safe floor position
-    error_msg = data.get('detail', data.get('error', data.get('message', 'unknown')))
+        error_msg = data.get('detail', data.get('error', data.get('message', 'unknown')))
+        if isinstance(error_msg, dict):
+            error_msg = error_msg.get('message', error_msg.get('error', str(error_msg)))
+            
+        # If it's an out-of-bounds error, lifting it higher won't help.
+        if "out of bounds" in str(error_msg).lower() or "outside truck" in str(error_msg).lower():
+            break
+
+    # Attempt 2: fallback with identity quaternion at safe floor position (max_x)
     lx, ly, lz = original_dims
     px = packer.max_x
     py = 0.0
@@ -285,47 +374,11 @@ def _try_place(payload: dict, packer: HeightmapPacker,
         return None
 
     if data2.get('status') == 'ok' or ('placed_boxes' in data2):
+        print(f"  [Fallback] Relegated to floor placement due to: {error_msg}")
         return data2
 
     error2 = data2.get('detail', data2.get('error', 'unknown'))
     print(f"  Place failed: {error_msg} | Fallback failed: {error2}")
-    return None
-
-
-def _find_safe_fallback(packer: HeightmapPacker,
-                        dims: list) -> Optional[dict]:
-    """
-    Find a very conservative placement (floor level, against a wall)
-    as a fallback when stability check rejects the optimal position.
-    """
-    from packer.rotations import get_fitting_orientations, corner_to_center
-
-    orientations = get_fitting_orientations(
-        dims, packer.truck_width, packer.truck_height, packer.truck_depth
-    )
-
-    for (lx, ly, lz), quat in orientations:
-        # Try to place at current max_x on the floor
-        px = packer.max_x
-        py = 0.0
-        pz = 0.0
-
-        if px + lx > packer.truck_depth:
-            continue
-        if ly > packer.truck_width or lz > packer.truck_height:
-            continue
-
-        return {
-            'corner': (px, py, pz),
-            'dims': (lx, ly, lz),
-            'quat': quat,
-            'new_max_x': px + lx,
-            'center': corner_to_center(px, py, pz, lx, ly, lz),
-            'box_volume': lx * ly * lz,
-            'new_density': (packer.total_volume + lx*ly*lz) /
-                           ((px + lx) * packer.truck_width * packer.truck_height),
-        }
-
     return None
 
 

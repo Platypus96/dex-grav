@@ -41,12 +41,12 @@ def get_orientations(dims: List[float]) -> List[Tuple[Tuple[float, float, float]
     # All 6 permutations of (l, w, h) with their corresponding quaternions
     candidates = [
         # (placed_x, placed_y, placed_z), quaternion [w, x, y, z]
-        ((l, w, h), [1.0, 0.0, 0.0, 0.0]),            # Identity
-        ((l, h, w), [SQRT2_INV, SQRT2_INV, 0.0, 0.0]), # 90° around X: swap Y↔Z
-        ((w, l, h), [SQRT2_INV, 0.0, 0.0, SQRT2_INV]), # 90° around Z: swap X↔Y
-        ((w, h, l), [0.5, 0.5, 0.5, 0.5]),             # Composite rotation
-        ((h, l, w), [SQRT2_INV, 0.0, SQRT2_INV, 0.0]), # 90° around Y: swap X↔Z
-        ((h, w, l), [0.5, 0.5, -0.5, 0.5]),            # Composite rotation
+        ((l, w, h), [1.0, 0.0, 0.0, 0.0]),             # Identity
+        ((l, h, w), [SQRT2_INV, SQRT2_INV, 0.0, 0.0]), # 90X
+        ((w, l, h), [SQRT2_INV, 0.0, 0.0, SQRT2_INV]), # 90Z
+        ((w, h, l), [0.5, 0.5, -0.5, 0.5]),            # Composite
+        ((h, l, w), [0.5, 0.5, 0.5, 0.5]),             # Composite
+        ((h, w, l), [SQRT2_INV, 0.0, SQRT2_INV, 0.0]), # 90Y
     ]
 
     # Remove duplicate orientations (e.g., for cubes or boxes with two equal sides)

@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dexterity Packing AI Dashboard</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            overflow: hidden;
+            background-color: #0a0e1a;
+            color: #e2e8f0;
+            font-family: 'Inter', system-ui, sans-serif;
+            display: flex;
+            height: 100vh;
+        }
+        #sidebar {
+            position: absolute;
+            top: 0; left: 0;
+            width: 300px; height: 100%;
+            background: linear-gradient(180deg, rgba(15,23,42,0.92) 0%, rgba(10,14,26,0.95) 100%);
+            backdrop-filter: blur(16px);
+            border-right: 1px solid rgba(56,189,248,0.12);
+            padding: 28px 20px;
+            z-index: 10;
+            display: flex;
+            flex-direction: column;
+        }
+        .logo {
+            display: flex; align-items: center; gap: 10px;
+            margin-bottom: 28px;
+        }
+        .logo-icon {
+            width: 32px; height: 32px;
+            background: linear-gradient(135deg, #38bdf8, #818cf8);
+            border-radius: 8px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 16px; font-weight: 700; color: #fff;
+        }
+        .logo-text {
+            font-size: 1.1rem; font-weight: 700;
+            background: linear-gradient(135deg, #38bdf8, #a78bfa);
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+            letter-spacing: -0.5px;
+        }
+        .metric {
+            background: rgba(30, 41, 59, 0.6);
+            padding: 16px;
+            border-radius: 12px;
+            margin-bottom: 12px;
+            border: 1px solid rgba(51, 65, 85, 0.5);
+            transition: border-color 0.3s;
+        }
+        .metric:hover { border-color: rgba(56,189,248,0.3); }
+        .metric-label {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #64748b;
+            margin-bottom: 6px;
+            font-weight: 600;
+        }
+        .metric-value {
+            font-size: 1.6rem;
+            font-weight: 700;
+            color: #f1f5f9;
+            line-height: 1.2;
+        }
+        .metric-sub {
+            font-size: 0.8rem;
+            color: #38bdf8;
+            margin-top: 4px;
+            font-weight: 500;
+        }
+        .density-bar-bg {
+            width: 100%; height: 6px;
+            background: rgba(51,65,85,0.6);
+            border-radius: 3px;
+            margin-top: 10px;
+            overflow: hidden;
+        }
+        .density-bar-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #38bdf8, #818cf8);
+            border-radius: 3px;
+            transition: width 0.4s ease;
+            width: 0%;
+        }
+        #game-id-val {
+            font-size: 0.85rem;
+            color: #94a3b8;
+            font-weight: 500;
+            word-break: break-all;
+        }
+        .status-bar {
+            margin-top: auto;
+            display: flex; align-items: center; gap: 8px;
+            font-size: 0.8rem; color: #64748b;
+        }
+        .dot {
+            width: 7px; height: 7px;
+            border-radius: 50%;
+            background-color: #22c55e;
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(34,197,94,0.5); }
+            70% { box-shadow: 0 0 0 5px rgba(34,197,94,0); }
+            100% { box-shadow: 0 0 0 0 rgba(34,197,94,0); }
+        }
+        #canvas-container { flex-grow: 1; position: relative; }
+    </style>
+    <script async src="https://unpkg.com/es-module-shims@1.8.0/dist/es-module-shims.js"></script>
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+          "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+        }
+      }
+    </script>
+</head>
+<body>
+    <div id="sidebar">
+        <div class="logo">
+            <div class="logo-icon">D</div>
+            <div class="logo-text">DexPacker AI</div>
+        </div>
+        
+        <div class="metric">
+            <div class="metric-label">Packing Density</div>
+            <div class="metric-value" id="density-val">0.00%</div>
+            <div class="density-bar-bg">
+                <div class="density-bar-fill" id="density-bar"></div>
+            </div>
+            <div class="metric-sub" id="density-target">Target: 65%+</div>
+        </div>
+        
+        <div class="metric">
+            <div class="metric-label">Boxes Placed</div>
+            <div class="metric-value" id="boxes-val">0</div>
+            <div class="metric-sub" id="boxes-total">out of 0</div>
+        </div>
+        
+        <div class="metric">
+            <div class="metric-label">Game ID</div>
+            <div class="metric-value" id="game-id-val" style="font-size: 0.85rem; color:#94a3b8;">Waiting...</div>
+        </div>
+
+        <div class="status-bar">
+            <div class="dot"></div>
+            <span>Live Sync · Refreshing every 500ms</span>
+        </div>
+    </div>
+    <div id="canvas-container"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // Set Three.js to use Z-Up coordinate system to natively match Dexterity API
+        THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color('#0a0e1a');
+
+        const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 100);
+        // Position camera in Z-up world (x: depth, y: width, z: height)
+        camera.position.set(4.5, 4.5, 3.5);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.2;
+        container.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.06;
+        controls.target.set(1.0, 1.3, 1.3);
+
+        // Lighting
+        scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
+        // Lighting positioned relative to Z-up
+        dirLight.position.set(5, 4, 6);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.set(2048, 2048);
+        dirLight.shadow.camera.near = 0.1;
+        dirLight.shadow.camera.far = 20;
+        scene.add(dirLight);
+        
+        const rimLight = new THREE.PointLight(0x818cf8, 0.4, 12);
+        rimLight.position.set(-3, -2, 4);
+        scene.add(rimLight);
+
+        // Ground mapped directly to XY plane (Z=0)
+        const groundGeo = new THREE.PlaneGeometry(12, 12);
+        const groundMat = new THREE.MeshStandardMaterial({
+            color: 0x0f172a, roughness: 1.0, metalness: 0.0,
+        });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        // In Z-up, plane doesn't need to be rotated to be the floor
+        ground.position.z = -0.005;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        const gridHelper = new THREE.GridHelper(10, 40, 0x1e293b, 0x141b2d);
+        // GridHelper creates grids on the XZ plane by default, so we must rotate it to XY for Z-up
+        gridHelper.rotation.x = Math.PI / 2;
+        gridHelper.position.z = -0.003;
+        scene.add(gridHelper);
+
+        let truckGroup = null;
+        let boxMeshes = [];
+
+        const BOX_COLORS = [
+            0x38bdf8, 0x818cf8, 0x34d399, 0xfbbf24,
+            0xf472b6, 0xa78bfa, 0x22d3ee, 0xfb923c,
+            0x4ade80, 0x60a5fa, 0xe879f9, 0x2dd4bf,
+        ];
+
+        function createTruck(dims) {
+            if (truckGroup) scene.remove(truckGroup);
+            truckGroup = new THREE.Group();
+
+            // Wireframe truck outline - in Z-up: X=depth, Y=width, Z=height
+            const geo = new THREE.BoxGeometry(dims.depth, dims.width, dims.height);
+            const edges = new THREE.EdgesGeometry(geo);
+            const lineMat = new THREE.LineBasicMaterial({ 
+                color: 0x22d3ee, transparent: true, opacity: 0.35,
+            });
+            const wireframe = new THREE.LineSegments(edges, lineMat);
+            wireframe.position.set(dims.depth/2, dims.width/2, dims.height/2);
+            truckGroup.add(wireframe);
+
+            // Semi-transparent floor
+            const floorGeo = new THREE.PlaneGeometry(dims.depth, dims.width);
+            const floorMat = new THREE.MeshStandardMaterial({
+                color: 0x1e293b, transparent: true, opacity: 0.3,
+            });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.position.set(dims.depth/2, dims.width/2, 0.001);
+            floor.receiveShadow = true;
+            truckGroup.add(floor);
+
+            scene.add(truckGroup);
+            controls.target.set(dims.depth/2, dims.width/2, dims.height/2);
+        }
+
+        function createBox(box, index) {
+            // Unrotated baseline API spatial dimensions
+            const dx = box.dimensions[0];
+            const dy = box.dimensions[1];
+            const dz = box.dimensions[2];
+
+            // In Z-Up, BoxGeometry parameters beautifully map directly to [dx, dy, dz]
+            const geometry = new THREE.BoxGeometry(dx, dy, dz);
+            
+            const colorIdx = index % BOX_COLORS.length;
+            const material = new THREE.MeshStandardMaterial({ 
+                color: BOX_COLORS[colorIdx],
+                roughness: 0.35,
+                metalness: 0.15,
+                transparent: true,
+                opacity: 0.88,
+            });
+            
+            const mesh = new THREE.Mesh(geometry, material);
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            
+            // Map directly 1-to-1
+            mesh.position.set(box.position[0], box.position[1], box.position[2]);
+            
+            // Apply API Quaternions exactly as given without any transformation!
+            if (box.orientation_wxyz) {
+                const wxyz = box.orientation_wxyz;
+                mesh.quaternion.set(wxyz[1], wxyz[2], wxyz[3], wxyz[0]);
+            }
+            
+            const edgeGeo = new THREE.EdgesGeometry(geometry);
+            const edgeMat = new THREE.LineBasicMaterial({ 
+                color: 0x0f172a, transparent: true, opacity: 0.5,
+            });
+            const edgeLine = new THREE.LineSegments(edgeGeo, edgeMat);
+            mesh.add(edgeLine);
+            
+            scene.add(mesh);
+            boxMeshes.push(mesh);
+        }
+
+        function updateUI(data) {
+            const pct = (data.density * 100);
+            document.getElementById('density-val').textContent = pct.toFixed(2) + '%';
+            document.getElementById('density-bar').style.width = Math.min(pct / 0.70, 100) + '%';
+            document.getElementById('boxes-val').textContent = data.placed;
+            document.getElementById('boxes-total').textContent = `out of ${data.total}`;
+            if (data.game_id) document.getElementById('game-id-val').textContent = data.game_id;
+        }
+
+        let lastBoxCount = -1;
+
+        async function fetchState() {
+            try {
+                const response = await fetch(`dashboard.json?t=${Date.now()}`);
+                if (!response.ok) return;
+                
+                const data = await response.json();
+                
+                if (!truckGroup && data.truck) createTruck(data.truck);
+                
+                // Rebuild only if count changed
+                if (data.boxes && data.boxes.length !== lastBoxCount) {
+                    lastBoxCount = data.boxes.length;
+                    boxMeshes.forEach(m => scene.remove(m));
+                    boxMeshes = [];
+                    data.boxes.forEach((b, i) => createBox(b, i));
+                }
+                
+                updateUI(data);
+            } catch (e) { /* file not ready yet */ }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        });
+
+        createTruck({ depth: 2.0, width: 2.6, height: 2.75 });
+        animate();
+        setInterval(fetchState, 500);
+    </script>
+</body>
+</html>

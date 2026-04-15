@@ -20,7 +20,7 @@ PHYSICS_DISPLACEMENT_THRESHOLD = 0.05   # 5cm — reject if any box moves more t
 PHYSICS_SOLVER_ITERATIONS = 100
 
 # ── Placement Strategy ──
-SUPPORT_MIN_FRACTION = 0.50   # Need 50% of base area supported
+SUPPORT_MIN_FRACTION = 0.95   # Need 95% of base area supported to prevent ANY torque tilting
 DENSITY_STOP_THRESHOLD = 0.80  # Stop if density drops to 80% of peak
 MIN_PEAK_FOR_STOP = 0.50       # Only apply stopping logic if peak > 50%
 
